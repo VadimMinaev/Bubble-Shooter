@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Bubble Shooter</title>
+    <style>
+      /* Mobile-first: canvas занимает весь экран */
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #111;
+        overflow: hidden;
+        touch-action: manipulation; /* убираем двойной тап/скролл */
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      }
+
+      #game {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        background: radial-gradient(circle at 50% 20%, #1c1c1c, #0b0b0b 60%);
+      }
+
+      /* Небольшая подсказка поверх канваса */
+      #hint {
+        position: fixed;
+        top: 10px;
+        left: 50%;
+        transform: translateX(-50%);
+        color: #cfcfcf;
+        font-size: 14px;
+        padding: 6px 10px;
+        background: rgba(0, 0, 0, 0.35);
+        border-radius: 10px;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="hint">Тапни, чтобы выстрелить</div>
+
+    <script>
+      // ==== БАЗОВЫЕ НАСТРОЙКИ И СОСТОЯНИЕ ====
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d");
+      const hint = document.getElementById("hint");
+
+      const COLORS = ["#ff5a5f", "#ffd166", "#4ecdc4", "#6c63ff", "#f78fb3"];
+      // Скорость полета шарика (px за кадр). Увеличь для более быстрого выстрела.
+      const PROJECTILE_SPEED = 30;
+
+      const state = {
+        width: 0,
+        height: 0,
+        radius: 16, // будет пересчитан под экран
+        gridRows: 6,
+        gridCols: 10,
+        grid: [], // двумерный массив шариков
+        shooter: null, // текущий шарик внизу
+        projectile: null, // летящий шарик
+        gameOver: false,
+      };
+
+      // ==== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ====
+      const randItem = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+      function resize() {
+        // Подгоняем канвас под экран
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+
+        state.width = canvas.width;
+        state.height = canvas.height;
+
+        // Радиус зависит от ширины экрана: на телефоне удобно 14–20 px
+        state.radius = Math.max(12, Math.min(20, Math.floor(state.width / 22)));
+        state.gridCols = Math.floor(state.width / (state.radius * 2));
+        state.gridRows = 6;
+
+        // Пересоздаем сетку и шарик-стрелок
+        initGrid();
+        spawnShooter();
+      }
+
+      function gridToWorld(row, col) {
+        const x = state.radius + col * state.radius * 2;
+        const y = state.radius + row * state.radius * 2;
+        return { x, y };
+      }
+
+      function worldToGrid(x, y) {
+        const col = Math.round((x - state.radius) / (state.radius * 2));
+        const row = Math.round((y - state.radius) / (state.radius * 2));
+        return { row, col };
+      }
+
+      function inBounds(row, col) {
+        return row >= 0 && row < state.gridRows && col >= 0 && col < state.gridCols;
+      }
+
+      function getNeighbors(row, col) {
+        // Простая квадратная сетка (не "соты") — легче редактировать
+        return [
+          { row: row - 1, col },
+          { row: row + 1, col },
+          { row, col: col - 1 },
+          { row, col: col + 1 },
+        ].filter((n) => inBounds(n.row, n.col));
+      }
+
+      // ==== ИНИЦИАЛИЗАЦИЯ ====
+      function initGrid() {
+        state.grid = Array.from({ length: state.gridRows }, (_, row) => {
+          return Array.from({ length: state.gridCols }, (_, col) => {
+            // Сетка только в верхних рядах
+            if (row < 4) {
+              return { color: randItem(COLORS) };
+            }
+            return null;
+          });
+        });
+      }
+
+      function spawnShooter() {
+        state.shooter = {
+          x: state.width / 2,
+          y: state.height - state.radius * 2.5,
+          color: randItem(COLORS),
+        };
+      }
+
+      // ==== СТРЕЛЬБА ====
+      function shoot(targetX, targetY) {
+        if (state.projectile || state.gameOver) return;
+
+        // Вектор полета
+        const dx = targetX - state.shooter.x;
+        const dy = targetY - state.shooter.y;
+        const len = Math.hypot(dx, dy) || 1;
+
+        // Ограничиваем, чтобы не стрелять вниз
+        const dirY = Math.min(-0.2, dy / len);
+        const dirX = dx / len;
+
+        state.projectile = {
+          x: state.shooter.x,
+          y: state.shooter.y,
+          vx: dirX * PROJECTILE_SPEED,
+          vy: dirY * PROJECTILE_SPEED,
+          color: state.shooter.color,
+        };
+      }
+
+      function attachProjectile(p) {
+        // Прикрепляем шарик к сетке
+        let { row, col } = worldToGrid(p.x, p.y);
+        row = Math.max(0, Math.min(state.gridRows - 1, row));
+        col = Math.max(0, Math.min(state.gridCols - 1, col));
+
+        // Если клетка занята — ищем ближайшую свободную
+        if (state.grid[row][col]) {
+          const queue = [{ row, col }];
+          const visited = new Set();
+          while (queue.length) {
+            const cur = queue.shift();
+            const key = `${cur.row}:${cur.col}`;
+            if (visited.has(key)) continue;
+            visited.add(key);
+            if (!state.grid[cur.row][cur.col]) {
+              row = cur.row;
+              col = cur.col;
+              break;
+            }
+            getNeighbors(cur.row, cur.col).forEach((n) => queue.push(n));
+          }
+        }
+
+        state.grid[row][col] = { color: p.color };
+        state.projectile = null;
+
+        // Проверяем совпадения и убираем кластеры
+        removeMatches(row, col);
+
+        // Создаем новый шарик-стрелок
+        spawnShooter();
+      }
+
+      // ==== ПОИСК И УДАЛЕНИЕ СОВПАДЕНИЙ ====
+      function removeMatches(startRow, startCol) {
+        const start = state.grid[startRow][startCol];
+        if (!start) return;
+
+        const color = start.color;
+        const cluster = [];
+        const stack = [{ row: startRow, col: startCol }];
+        const visited = new Set();
+
+        while (stack.length) {
+          const cur = stack.pop();
+          const key = `${cur.row}:${cur.col}`;
+          if (visited.has(key)) continue;
+          visited.add(key);
+
+          const cell = state.grid[cur.row][cur.col];
+          if (!cell || cell.color !== color) continue;
+
+          cluster.push(cur);
+          getNeighbors(cur.row, cur.col).forEach((n) => stack.push(n));
+        }
+
+        if (cluster.length >= 3) {
+          cluster.forEach((c) => {
+            state.grid[c.row][c.col] = null;
+          });
+        }
+      }
+
+      // ==== ОБНОВЛЕНИЕ И ОТРИСОВКА ====
+      function update() {
+        if (!state.projectile) return;
+
+        const p = state.projectile;
+        p.x += p.vx;
+        p.y += p.vy;
+
+        // Отскок от боковых стен
+        if (p.x <= state.radius || p.x >= state.width - state.radius) {
+          p.vx *= -1;
+          p.x = Math.max(state.radius, Math.min(state.width - state.radius, p.x));
+        }
+
+        // Столкновение с верхом
+        if (p.y <= state.radius) {
+          attachProjectile(p);
+          return;
+        }
+
+        // Столкновение с шариками в сетке
+        for (let row = 0; row < state.gridRows; row++) {
+          for (let col = 0; col < state.gridCols; col++) {
+            const cell = state.grid[row][col];
+            if (!cell) continue;
+            const pos = gridToWorld(row, col);
+            const dist = Math.hypot(p.x - pos.x, p.y - pos.y);
+            if (dist <= state.radius * 2 - 1) {
+              attachProjectile(p);
+              return;
+            }
+          }
+        }
+      }
+
+      function draw() {
+        ctx.clearRect(0, 0, state.width, state.height);
+
+        // Сетка шариков сверху
+        for (let row = 0; row < state.gridRows; row++) {
+          for (let col = 0; col < state.gridCols; col++) {
+            const cell = state.grid[row][col];
+            if (!cell) continue;
+            const pos = gridToWorld(row, col);
+            drawBubble(pos.x, pos.y, cell.color);
+          }
+        }
+
+        // Летящий шарик
+        if (state.projectile) {
+          drawBubble(state.projectile.x, state.projectile.y, state.projectile.color);
+        }
+
+        // Шарик-стрелок внизу
+        if (state.shooter) {
+          drawBubble(state.shooter.x, state.shooter.y, state.shooter.color);
+        }
+      }
+
+      function drawBubble(x, y, color) {
+        ctx.beginPath();
+        ctx.arc(x, y, state.radius, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.2)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+
+      function loop() {
+        update();
+        draw();
+        requestAnimationFrame(loop);
+      }
+
+      // ==== СОБЫТИЯ ====
+      function handlePointer(e) {
+        const rect = canvas.getBoundingClientRect();
+        const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+        const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
+        shoot(x, y);
+        hint.style.display = "none";
+      }
+
+      canvas.addEventListener("click", handlePointer);
+      canvas.addEventListener("touchstart", handlePointer, { passive: true });
+      window.addEventListener("resize", resize);
+
+      // ==== СТАРТ ====
+      resize();
+      loop();
+    </script>
+  </body>
+</html>
